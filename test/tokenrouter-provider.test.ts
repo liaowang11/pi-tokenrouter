@@ -437,6 +437,38 @@ assert.deepEqual(
     },
 );
 
+// --- DeepSeek thinking levels ---
+
+// Probed 2026-12-25: DeepSeek routes accept only none/low/high/max for
+// reasoning_effort (minimal, medium and xhigh answer HTTP 400). pi sends undeclared
+// levels verbatim and only sends a value for off when the map maps it to a string,
+// so every level must be mapped.
+const DEEPSEEK_EXPECTED_MAP = {
+    off: "none",
+    minimal: "low",
+    low: "low",
+    medium: "high",
+    high: "high",
+    xhigh: "max",
+    max: "max",
+};
+for (const id of ["deepseek/deepseek-v4.1-flash-1214-free", "deepseek/deepseek-v4-pro"]) {
+    const deepseekModel = createTokenRouterProviderConfig([claudeModel(id)]).models[0]!;
+    assert.deepEqual(
+        "thinkingLevelMap" in deepseekModel ? deepseekModel.thinkingLevelMap : undefined,
+        DEEPSEEK_EXPECTED_MAP,
+        `${id} must map thinking levels onto DeepSeek's accepted efforts`,
+    );
+    assert.deepEqual(
+        "compat" in deepseekModel ? deepseekModel.compat : undefined,
+        {
+            supportsDeveloperRole: false,
+            reasoningEffortMap: DEEPSEEK_EXPECTED_MAP,
+        },
+        `${id} must expose the DeepSeek effort map to omp too`,
+    );
+}
+
 // --- GPT Responses-API thinking levels ---
 
 // Probed against /v1/responses on 2026-08-27: gpt-5.2 through gpt-5.6 answer HTTP 400
@@ -538,18 +570,23 @@ assert.equal(ensureToolSchemaRequired(toollessPayload), toollessPayload);
 // MiniMax-M3 streams `<think>`-wrapped reasoning inside `content` unless the request
 // asks for a split via `reasoning_split: true`; the gateway then returns
 // `reasoning_content` (pi parses it into a thinking block) plus `reasoning_details`
-// (pi retains it for replay). Only reasoning models on the OpenAI-completions API
-// need it: Anthropic and Responses routes have native reasoning channels.
+// (pi retains it for replay). Only the MiniMax-M3 family needs it: Anthropic and
+// Responses routes have native reasoning channels, default-splitting routes ignore
+// the parameter, and DeepSeek routes reject it with HTTP 400
+// (`Unsupported parameter(s): reasoning_split`, probed 2026-12-25 on
+// deepseek/deepseek-v4.1-flash-1214-free).
 const splitCatalogModels: TokenRouterProviderModel[] = [
     claudeModel("MiniMax-M3"),
+    claudeModel("minimax/minimax-m3.1-flash"),
     claudeModel("z-ai/glm-5.3"),
     claudeModel("z-ai/glm-5.3-free"),
+    claudeModel("deepseek/deepseek-v4.1-flash-1214-free"),
     { ...claudeModel("google/gemini-3.5-flash"), reasoning: false },
     claudeModel("anthropic/claude-sonnet-5"),
     claudeModel("openai/gpt-5.5"),
 ];
 const reasoningSplitIds = selectReasoningSplitModelIds(splitCatalogModels);
-assert.deepEqual([...reasoningSplitIds].sort(), ["MiniMax-M3", "z-ai/glm-5.3", "z-ai/glm-5.3-free"]);
+assert.deepEqual([...reasoningSplitIds].sort(), ["MiniMax-M3", "minimax/minimax-m3.1-flash"]);
 
 const minimaxPayload = { model: "MiniMax-M3", messages: [{ role: "user", content: "hi" }] };
 const split = ensureReasoningSplit(minimaxPayload, reasoningSplitIds);
@@ -564,16 +601,19 @@ const geminiPayload = { model: "google/gemini-3.5-flash", messages: [] };
 assert.equal(ensureReasoningSplit(geminiPayload, reasoningSplitIds), geminiPayload);
 const claudePayload = { model: "anthropic/claude-sonnet-5", system: [], messages: [] };
 assert.equal(ensureReasoningSplit(claudePayload, reasoningSplitIds), claudePayload);
+// DeepSeek routes reject the parameter with HTTP 400, so never inject it there.
+const deepseekPayload = { model: "deepseek/deepseek-v4.1-flash-1214-free", messages: [] };
+assert.equal(ensureReasoningSplit(deepseekPayload, reasoningSplitIds), deepseekPayload);
 
 // An explicit reasoning_split from a later handler or the model itself is respected.
-const explicitOff = { model: "z-ai/glm-5.3", messages: [], reasoning_split: false };
+const explicitOff = { model: "MiniMax-M3", messages: [], reasoning_split: false };
 assert.equal(ensureReasoningSplit(explicitOff, reasoningSplitIds), explicitOff);
 
 // The registered models feed the id set the payload hook uses.
 const splitProviderConfig = createTokenRouterProviderConfig(splitCatalogModels);
 assert.deepEqual(
     [...selectReasoningSplitModelIds(splitProviderConfig.models as unknown as TokenRouterProviderModel[])].sort(),
-    ["MiniMax-M3", "z-ai/glm-5.3", "z-ai/glm-5.3-free"],
+    ["MiniMax-M3", "minimax/minimax-m3.1-flash"],
 );
 
 // The cap must reach the registered models, not just the helper.

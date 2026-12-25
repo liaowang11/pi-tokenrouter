@@ -65,6 +65,20 @@ const MODEL_THINKING_LEVEL_MAPS: Record<string, ThinkingLevelMap> = {
     },
 };
 
+// Probed 2026-12-25: DeepSeek routes accept only none/low/high/max for
+// reasoning_effort (minimal, medium and xhigh answer HTTP 400). pi sends undeclared
+// levels verbatim and only sends a value for off when the map maps it to a string,
+// so map every level and send "none" to actually disable reasoning.
+const DEEPSEEK_THINKING_LEVEL_MAP: ThinkingLevelMap = {
+    off: "none",
+    minimal: "low",
+    low: "low",
+    medium: "high",
+    high: "high",
+    xhigh: "max",
+    max: "max",
+};
+
 // Probed against /v1/responses on 2026-08-27: gpt-5.2 through gpt-5.6 answer HTTP 400 for
 // reasoning.effort "minimal" (supported values are none/low/medium/high/xhigh) and accept
 // "xhigh"; gpt-5 rejects both; gpt-5-mini accepts "minimal" but rejects "xhigh"; the nano
@@ -79,6 +93,7 @@ const GPT_XHIGH_FAMILY_PREFIXES = ["openai/gpt-5.2", "openai/gpt-5.4", "openai/g
 function resolveThinkingLevelMap(modelId: string): ThinkingLevelMap | undefined {
     const exact = MODEL_THINKING_LEVEL_MAPS[modelId];
     if (exact) return exact;
+    if (modelId.startsWith("deepseek/")) return DEEPSEEK_THINKING_LEVEL_MAP;
     if (modelId === "openai/gpt-5") return GPT_MINIMAL_ONLY_THINKING_LEVEL_MAP;
     if (modelId.startsWith("openai/gpt-5.6")) return GPT_5_6_THINKING_LEVEL_MAP;
     if (GPT_XHIGH_FAMILY_PREFIXES.some((prefix) => modelId.startsWith(prefix))) {
@@ -163,23 +178,33 @@ export function ensureToolSchemaRequired<T extends ProviderRequestPayload>(paylo
     return patched ? ({ ...payload, tools } as T) : payload;
 }
 
+const REASONING_SPLIT_MODEL_ID = /(?:^|\/)minimax-m3(?:[.-]|$)/i;
+
 /**
  * Model ids that may inline chain-of-thought into `content` unless the request asks
- * for a split. Scoped to reasoning models on the OpenAI-completions API: MiniMax-M3
- * streams `<think>`-wrapped reasoning inside `content` without it (verified
- * 2026-09-11), while `reasoning_split: true` returns `reasoning_content` (which pi
- * parses into a thinking block) plus `reasoning_details` (which pi retains for
- * replay). Anthropic-messages and openai-responses models have native reasoning
- * channels and different payload shapes, so they never need it.
+ * for a split. Only the MiniMax-M3 family is known to need it: MiniMax-M3 streams
+ * `<think>`-wrapped reasoning inside `content` without `reasoning_split: true`
+ * (verified 2026-09-11), while with it TokenRouter returns `reasoning_content`
+ * (which pi parses into a thinking block) plus `reasoning_details` (which pi retains
+ * for replay). Other routes either split by default or have native reasoning
+ * channels, and over-sending is not harmless: DeepSeek routes reject the parameter
+ * with HTTP 400 `Unsupported parameter(s): reasoning_split` (verified 2026-12-25 on
+ * deepseek/deepseek-v4.1-flash-1214-free).
  */
 export function selectReasoningSplitModelIds(models: TokenRouterProviderModel[]): Set<string> {
-    return new Set(models.filter((m) => m.reasoning && selectApi(m.id) === "openai-completions").map((m) => m.id));
+    return new Set(
+        models
+            .filter(
+                (m) => m.reasoning && selectApi(m.id) === "openai-completions" && REASONING_SPLIT_MODEL_ID.test(m.id),
+            )
+            .map((m) => m.id),
+    );
 }
 
 /**
  * Adds `reasoning_split: true` to completions payloads for the models that need it.
- * TokenRouter accepts the parameter on routes that ignore it (verified on
- * z-ai/glm-5.3-free, which splits by default), so over-sending is harmless.
+ * Do not over-send: as of 2026-12-25 DeepSeek routes reject the unknown parameter
+ * with HTTP 400.
  */
 export function ensureReasoningSplit<T extends ProviderRequestPayload & { reasoning_split?: unknown }>(
     payload: T,
