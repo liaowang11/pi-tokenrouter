@@ -44,7 +44,9 @@ The extension also loads in [omp](https://github.com/can1357/oh-my-pi): install 
 
 ## Reasoning
 
-Reasoning models routed through TokenRouter's OpenAI-completions API get `reasoning_split: true` on every request. Without it, MiniMax-M3 streams its chain-of-thought inline in `content` wrapped in literal `<think>` tags (verified 2026-09-11), polluting the answer; with the split, TokenRouter returns it as `reasoning_content` plus `reasoning_details`, which pi shows as a separate thinking block and retains for replay respectively. Routes that already split by default (verified on `z-ai/glm-5.3` paid and free) ignore the parameter. Anthropic and OpenAI Responses models are unaffected — those APIs have native reasoning channels.
+MiniMax-M3-family models routed through TokenRouter's OpenAI-completions API get `reasoning_split: true` on every request. Without it, MiniMax-M3 streams its chain-of-thought inline in `content` wrapped in literal `<think>` tags (verified 2026-09-11), polluting the answer; with the split, TokenRouter returns it as `reasoning_content` plus `reasoning_details`, which pi shows as a separate thinking block and retains for replay respectively. Other routes are left untouched: routes that already split by default (verified on `z-ai/glm-5.3` paid and free) ignore the parameter, and DeepSeek routes reject it with HTTP 400 `Unsupported parameter(s): reasoning_split` (verified 2026-12-25 on `deepseek/deepseek-v4.1-flash-1214-free`). Anthropic and OpenAI Responses models are unaffected — those APIs have native reasoning channels.
+
+DeepSeek routes only accept `reasoning_effort` values `none`, `low`, `high`, and `max`. pi's `minimal` and `medium` levels are mapped onto `low` and `high`; `off` is sent as `none`.
 
 Displayed prices are estimates borrowed from models.dev and OpenRouter; TokenRouter's actual billing for a route can differ.
 
